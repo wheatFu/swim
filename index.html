@@ -41,8 +41,7 @@
       font-size: 14px;
     }
     button,
-    input,
-    select {
+    input:not([type="radio"]) {
       font: inherit;
       width: 100%;
       padding: 12px;
@@ -54,8 +53,7 @@
       border: none;
       cursor: pointer;
     }
-    input,
-    select {
+    input:not([type="radio"]) {
       margin: 12px 0;
       border: 1px solid #cfdfec;
       font-size: 14px;
@@ -73,11 +71,48 @@
       font-variant-numeric: tabular-nums;
       color: #006c68;
     }
-    label {
+    label,
+    legend {
       display: block;
       text-align: left;
       font-size: 14px;
       font-weight: 600;
+    }
+    fieldset {
+      margin: 0 0 12px;
+      padding: 0;
+      border: 0;
+      min-width: 0;
+    }
+    .durations {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .durations label {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 46px;
+      border: 1px solid #cfdfec;
+      border-radius: 12px;
+      cursor: pointer;
+    }
+    .durations input {
+      margin: 0;
+      accent-color: #006c68;
+      cursor: pointer;
+    }
+    .durations label:hover,
+    .durations label:focus-within {
+      border-color: #008579;
+    }
+    .durations label:has(:checked) {
+      background: #e1f6f3;
+      color: #00635e;
+      border-color: #006c68;
     }
     button:disabled {
       opacity: 0.5;
@@ -119,15 +154,22 @@
             placeholder="输入扫码时要显示的字符串"
           />
         </label>
-        <label
-          >有效期（从生成时开始）
-          <select id="minutes">
-            <option value="1">1 分钟</option>
-            <option value="5">5 分钟</option>
-            <option value="10">10 分钟</option>
-            <option value="120">2 小时</option>
-          </select>
-        </label>
+        <fieldset>
+          <legend>有效期（从生成时开始）</legend>
+          <div class="durations">
+            <label
+              ><input type="radio" name="minutes" value="1" checked />1
+              分钟</label
+            >
+            <label><input type="radio" name="minutes" value="5" />5 分钟</label>
+            <label
+              ><input type="radio" name="minutes" value="10" />10 分钟</label
+            >
+            <label
+              ><input type="radio" name="minutes" value="120" />2 小时</label
+            >
+          </div>
+        </fieldset>
         <button id="generate">保存并生成链接</button>
       </form>
       <p>重新生成仅在本浏览器撤销旧链接，其他设备仍按原时间到期。</p>
@@ -139,7 +181,7 @@
       <p id="note" role="status"></p>
     </section>
     <section id="pass" hidden>
-      <h1>泳池通行码</h1>
+      <h1>Swimming</h1>
       <canvas width="290" height="290" aria-label="泳池通行二维码"></canvas>
     </section>
     <div id="countdown" hidden>
@@ -1719,7 +1761,7 @@ SOFTWARE. */
       }
       if (admin && saved) {
         get("#text").value = saved.text;
-        get("#minutes").value = saved.minutes;
+        get(`input[name="minutes"][value="${saved.minutes}"]`).checked = true;
       }
       current = admin ? saved : parse(location.hash);
       if (
@@ -1756,7 +1798,8 @@ SOFTWARE. */
         .replace(/=+$/, "");
       let id = randomId();
       while (maskFor(id) === saved?.mask) id = randomId();
-      const hash = `#${Date.now()}.${get("#minutes").value}.${
+      const minutes = get('input[name="minutes"]:checked').value;
+      const hash = `#${Date.now()}.${minutes}.${
         saved?.owner ?? randomId()
       }.${id}.${data}`;
       try {
