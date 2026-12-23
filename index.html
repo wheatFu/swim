@@ -137,12 +137,11 @@
     }
   </style>
   <main>
-    <small>SWIM / 通行码</small>
     <h1 id="phoneOnly" hidden>请用手机打开</h1>
     <noscript>请启用 JavaScript 后再打开。</noscript>
     <section id="settings" hidden>
       <h1>管理分享链接</h1>
-      <p>猛追湾泳池通行码</p>
+      <p>泳池通行码</p>
       <form>
         <label
           >原文
@@ -1654,26 +1653,175 @@ SOFTWARE. */
     let saved = null;
     qrcode.stringToBytes = qrcode.stringToBytesFuncs["UTF-8"];
 
+    function cleanHash(hash) {
+      return hash.replace(/(?:\?|？|%3f|%ef%bc%9f)+$/i, "");
+    }
+
+    function base64url(bytes) {
+      return btoa(String.fromCharCode(...bytes))
+        .replaceAll("+", "-")
+        .replaceAll("/", "_")
+        .replace(/=+$/, "");
+    }
+
+    function decodeBytes(data) {
+      return Uint8Array.from(
+        atob(data.replaceAll("-", "+").replaceAll("_", "/")),
+        (c) => c.charCodeAt(0),
+      );
+    }
+
+    const durations = ["1", "5", "10", "120"];
+    const wordSize = 2 ** 32;
+
+    // 2 duration bits + 21 bytes fit in 29 Base62 characters, starting with a digit.
+    const alphabet =
+      "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    const durationCodes = "ABCD";
+    function compactHash(packet, minutes) {
+      let value = BigInt(durations.indexOf(minutes));
+      for (const byte of packet) value = value * 256n + BigInt(byte);
+      let result = "";
+      for (let i = 0; i < 29; i++) {
+        result = alphabet[Number(value % 62n)] + result;
+        value /= 62n;
+      }
+      return "#" + result;
+    }
+
+    function unpackCompact(hash) {
+      let value = 0n;
+      for (const char of hash.slice(1)) {
+        value = value * 62n + BigInt(alphabet.indexOf(char));
+      }
+      const packet = new Uint8Array(21);
+      for (let i = packet.length - 1; i >= 0; i--) {
+        packet[i] = Number(value % 256n);
+        value /= 256n;
+      }
+      if (value >= 4n) return null;
+      return { packet, minutes: durations[Number(value)] };
+    }
+
+    function encodeDigits(time, minutes, first, second, id, digits) {
+      const packet = new Uint8Array(21);
+      const view = new DataView(packet.buffer);
+      view.setUint32(0, Math.floor(time / 1000));
+      view.setUint32(4, first);
+      view.setUint32(8, second);
+      packet.set(id.subarray(0, 4), 12);
+      packet[16] = Math.floor(digits / wordSize);
+      view.setUint32(17, digits % wordSize);
+      return compactHash(packet, minutes);
+    }
+
+    // v2: timestamp (8), minutes (1), owner (8), link ID (8), UTF-8 length (2).
+    const headerSize = 27;
+    function encodeLink(time, minutes, owner, id, bytes) {
+      const [first, second] = owner.split("-").map(Number);
+      if (
+        bytes.length === 12 &&
+        bytes.every((byte) => byte >= 48 && byte <= 57)
+      ) {
+        return encodeDigits(
+          time,
+          minutes,
+          first,
+          second,
+          id,
+          Number(String.fromCharCode(...bytes)),
+        );
+      }
+      const packet = new Uint8Array(headerSize + bytes.length);
+      const view = new DataView(packet.buffer);
+      view.setFloat64(0, time);
+      view.setUint8(8, Number(minutes));
+      view.setUint32(9, first);
+      view.setUint32(13, second);
+      packet.set(id, 17);
+      view.setUint16(25, bytes.length);
+      packet.set(bytes, headerSize);
+      const data = base64url(packet);
+      if (!/[-_]/.test(data)) return "#v2" + data;
+      return (
+        "#v4" +
+        data.replaceAll("Z", "ZZ").replaceAll("-", "Za").replaceAll("_", "Zb")
+      );
+    }
+
     function parse(hash) {
-      const match =
-        /^#(\d{13})\.(1|5|10|120)\.(\d{1,10}-\d{1,10})\.(\d{1,10}-\d{1,10})\.([A-Za-z0-9_-]{2,3108})$/.exec(
-          hash,
-        );
-      if (!match) return null;
-      const [, time, minutes, owner, id, data] = match;
+      if (!hash) return null;
+      let time, minutes, owner, bytes, text;
       try {
-        const bytes = Uint8Array.from(
-          atob(data.replaceAll("-", "+").replaceAll("_", "/")),
-          (c) => c.charCodeAt(0),
-        );
-        const text = new TextDecoder("utf-8", {
+        const numeric = /^#[0-9][A-Za-z0-9]{28}$/.test(hash);
+        const compact = numeric || /^#[A-D][A-Za-z0-9_-]{28}$/.test(hash);
+        if (compact || /^#v3[A-Za-z0-9_-]{31}$/.test(hash)) {
+          const unpacked = numeric ? unpackCompact(hash) : null;
+          if (numeric && !unpacked) return null;
+          const data = hash.slice(compact ? 2 : 3);
+          const packet = unpacked?.packet ?? decodeBytes(data);
+          const view = new DataView(packet.buffer);
+          if (compact) {
+            time = view.getUint32(0) * 1000;
+            minutes =
+              unpacked?.minutes ?? durations[durationCodes.indexOf(hash[1])];
+          } else {
+            const header = view.getUint16(0);
+            time = (header >> 2) * wordSize + view.getUint32(2);
+            minutes = durations[header % 4];
+          }
+          const offset = compact ? 4 : 6;
+          owner = `${view.getUint32(offset)}-${view.getUint32(offset + 4)}`;
+          const digits =
+            packet[offset + 12] * wordSize + view.getUint32(offset + 13);
+          if (
+            !time ||
+            digits > 999999999999 ||
+            (!numeric && base64url(packet) !== data)
+          )
+            return null;
+          text = String(digits).padStart(12, "0");
+        } else if (hash.startsWith("#v2") || hash.startsWith("#v4")) {
+          let data = hash.slice(3);
+          if (hash.startsWith("#v4")) {
+            if (data.length > 6288 || !/^(?:[A-Ya-z0-9]|Z[Zab])+$/.test(data))
+              return null;
+            data = data.replace(
+              /Z([Zab])/g,
+              (_, code) => ({ Z: "Z", a: "-", b: "_" })[code],
+            );
+          }
+          if (!/^[A-Za-z0-9_-]{38,3144}$/.test(data)) return null;
+          const packet = decodeBytes(data);
+          const view = new DataView(packet.buffer);
+          time = view.getFloat64(0);
+          minutes = String(view.getUint8(8));
+          owner = `${view.getUint32(9)}-${view.getUint32(13)}`;
+          bytes = packet.subarray(headerSize);
+          if (
+            !Number.isSafeInteger(time) ||
+            time <= 0 ||
+            !durations.includes(minutes) ||
+            bytes.length !== view.getUint16(25) ||
+            base64url(packet) !== data
+          )
+            return null;
+        } else {
+          const legacy =
+            /^#(\d{13})\.(1|5|10|120)\.(\d{1,10}-\d{1,10})\.(\d{1,10}-\d{1,10})\.([A-Za-z0-9_-]{2,3108})$/.exec(
+              hash,
+            );
+          if (!legacy) return null;
+          [, time, minutes, owner] = legacy;
+          bytes = decodeBytes(legacy[5]);
+        }
+        text ??= new TextDecoder("utf-8", {
           fatal: true,
           ignoreBOM: true,
         }).decode(bytes);
         return {
           hash,
           owner,
-          mask: maskFor(id),
           text,
           minutes,
           start: Number(time),
@@ -1685,15 +1833,10 @@ SOFTWARE. */
       }
     }
 
-    // Derive the mask from the existing link ID so reloads keep the same pattern.
-    function maskFor(id) {
-      return Number(id.split("-")[0]) % 8;
-    }
-
-    function draw(text, mask) {
+    function draw(text) {
       const qr = qrcode(0, "M");
       qr.addData(text, "Byte");
-      qr.make(mask);
+      qr.make();
       const size = qr.getModuleCount();
       const scale = Math.ceil(580 / (size + 8));
       canvas.width = canvas.height = (size + 8) * scale;
@@ -1777,7 +1920,8 @@ SOFTWARE. */
     async function load({ resume = false, synced = false } = {}) {
       ++requestId;
       get("#generate").disabled = false;
-      const admin = location.hash === "#setting";
+      const hash = cleanHash(location.hash);
+      const admin = hash === "#setting";
       const mobile =
         navigator.userAgentData?.mobile ??
         /iPhone|iPod|Android.*Mobile|Windows Phone/i.test(navigator.userAgent);
@@ -1790,9 +1934,7 @@ SOFTWARE. */
         get("#expired").hidden =
         get("#countdown").hidden =
           true;
-      get("#error").textContent =
-        get("#note").textContent =
-        field.value = "";
+      get("#error").textContent = get("#note").textContent = field.value = "";
       if (!resume || !admin) get("#text").value = "";
       get("#copy").disabled = true;
       canvas.width = 0;
@@ -1809,7 +1951,12 @@ SOFTWARE. */
         get("#text").value = saved.text;
         get(`input[name="minutes"][value="${saved.minutes}"]`).checked = true;
       }
-      const link = admin ? saved : parse(location.hash);
+      const link = admin ? saved : parse(hash);
+      if (!admin && !link) {
+        get("#error").textContent =
+          "链接不完整或格式错误，请重新复制完整链接。";
+        return;
+      }
       if (
         !link ||
         (saved && saved.owner === link.owner && saved.hash !== link.hash)
@@ -1822,10 +1969,10 @@ SOFTWARE. */
       update();
       if (!current) return;
       if (admin) {
-        field.value = location.href.split("#")[0] + current.hash;
+        field.value = location.origin + location.pathname + current.hash;
         get("#copy").disabled = false;
       } else {
-        draw(current.text, current.mask);
+        draw(current.text);
         get("#pass").hidden = false;
       }
       get("#countdown").hidden = false;
@@ -1833,7 +1980,8 @@ SOFTWARE. */
 
     get("form").onsubmit = async (event) => {
       event.preventDefault();
-      if (location.hash !== "#setting" || get("#generate").disabled) return;
+      if (cleanHash(location.hash) !== "#setting" || get("#generate").disabled)
+        return;
       const bytes = new TextEncoder().encode(get("#text").value);
       if (!bytes.length || bytes.length > maxBytes) {
         get("#error").textContent =
@@ -1841,16 +1989,15 @@ SOFTWARE. */
         return;
       }
       if (!(await syncClock())) return;
-      const data = btoa(String.fromCharCode(...bytes))
-        .replaceAll("+", "-")
-        .replaceAll("/", "_")
-        .replace(/=+$/, "");
-      let id = randomId();
-      while (maskFor(id) === saved?.mask) id = randomId();
+      const id = crypto.getRandomValues(new Uint8Array(8));
       const minutes = get('input[name="minutes"]:checked').value;
-      const hash = `#${serverNow()}.${minutes}.${
-        saved?.owner ?? randomId()
-      }.${id}.${data}`;
+      const hash = encodeLink(
+        serverNow(),
+        minutes,
+        saved?.owner ?? randomId(),
+        id,
+        bytes,
+      );
       try {
         localStorage.setItem(key, hash);
       } catch (error) {
