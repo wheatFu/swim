@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>泳池通行码</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 20px;
+      background: linear-gradient(155deg, #d7f8f2, #e8efff);
+      color: #103751;
+      font:
+        16px/1.6 system-ui,
+        sans-serif;
+      text-align: center;
+    }
+    main {
+      width: min(100%, 390px);
+      padding: 32px 24px;
+      background: white;
+      border-radius: 26px;
+      box-shadow: 0 14px 54px #00405a18;
+    }
+    small {
+      color: #08796e;
+      font-weight: 700;
+      letter-spacing: 2px;
+    }
+    h1 {
+      margin: 12px 0;
+      font-size: 25px;
+    }
+    p {
+      color: #52697b;
+      font-size: 14px;
+    }
+    button,
+    input {
+      font: inherit;
+      width: 100%;
+      padding: 12px;
+      border-radius: 12px;
+    }
+    button {
+      background: #006c68;
+      color: white;
+      border: none;
+      cursor: pointer;
+    }
+    input {
+      margin: 12px 0;
+      border: 1px solid #cfdfec;
+      font-size: 14px;
+    }
+    canvas {
+      width: min(100%, 290px);
+      image-rendering: pixelated;
+    }
+    progress {
+      width: 100%;
+      accent-color: #008579;
+      height: 10px;
+    }
+    strong {
+      font-variant-numeric: tabular-nums;
+      color: #006c68;
+    }
+  </style>
+  <main>
+    <small>SWIM / 仅供测试</small>
+    <noscript>请启用 JavaScript 后再打开。</noscript>
+    <section id="home" hidden>
+      <h1>生成测试链接</h1>
+      <p>每个链接有效 60 秒。保持页面打开，链接会自动更换，二维码不变。</p>
+      <button id="start">生成并查看测试码</button>
+      <p>公开演示，任何人都能生成链接。请勿放入真实消费码。</p>
+    </section>
+    <section id="pass" hidden>
+      <h1>泳池通行码</h1>
+      <canvas
+        width="290"
+        height="290"
+        aria-label="测试二维码 SWIM-TEST"
+      ></canvas>
+      <div>当前链接剩余 <strong id="timer"></strong> 秒</div>
+      <progress max="60" value="60"></progress>
+      <input readonly aria-label="当前分享链接" />
+      <button id="copy">复制当前链接</button>
+      <p id="note" role="status"></p>
+      <p>扫码结果：SWIM-TEST · 不可消费</p>
+    </section>
+    <section id="expired" hidden>
+      <h1>当前链接已失效</h1>
+      <p>请向分享人获取新的链接。</p>
+    </section>
+  </main>
+  <script>
+    const get = (selector) => document.querySelector(selector);
+    const field = get("input");
+    const duration = 60000;
+    let started = 0;
+
+    // SWIM-TEST, QR version 1, one 21-bit integer per row.
+    const rows = [
+      2087807, 1065793, 1526365, 1530461, 1531229, 1071681, 2086271, 6912,
+      1146617, 1936365, 1735382, 526483, 327015, 5441, 2086162, 1067826,
+      1530598, 1524523, 1527376, 1068248, 2088433,
+    ];
+    const ctx = get("canvas").getContext("2d");
+    rows.forEach((row, y) => {
+      for (let x = 0; x < 21; x++) {
+        if (row & (1 << (20 - x)))
+          ctx.fillRect(40 + x * 10, 40 + y * 10, 10, 10);
+      }
+    });
+
+    function issue(time) {
+      const bytes = crypto.getRandomValues(new Uint8Array(12));
+      const id = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(
+        "",
+      );
+      history.replaceState(null, "", `#${time}-${id}`);
+    }
+
+    function load() {
+      const now = Date.now();
+      const match = /^#(\d{13})-[a-f0-9]{24}$/.exec(location.hash);
+      const time = match ? Number(match[1]) : 0;
+      started = time <= now && now < time + duration ? time : 0;
+      get("#home").hidden = !!location.hash;
+      get("#expired").hidden = !location.hash || !!started;
+      get("#pass").hidden = !started;
+      field.value = started ? location.href : "";
+      get("#note").textContent = "";
+      update();
+    }
+
+    function update() {
+      if (!started) return;
+      const now = Date.now();
+      if (now < started) return load();
+      if (now >= started + duration) {
+        started += Math.floor((now - started) / duration) * duration;
+        issue(started);
+        field.value = location.href;
+        get("#note").textContent = "链接已更新，之前复制的链接已失效。";
+      }
+      const seconds = (started + duration - now) / 1000;
+      get("#timer").textContent = Math.ceil(seconds);
+      get("progress").value = seconds;
+    }
+
+    get("#start").onclick = () => {
+      issue(Date.now());
+      load();
+    };
+    get("#copy").onclick = async () => {
+      update();
+      const link = field.value;
+      if (!link) return;
+      try {
+        await navigator.clipboard.writeText(link);
+        if (link === field.value) get("#note").textContent = "链接已复制";
+      } catch {
+        field.select();
+        get("#note").textContent = "自动复制失败，请长按上方链接手动复制。";
+      }
+    };
+    window.addEventListener("hashchange", load);
+    window.addEventListener("pageshow", load);
+    document.addEventListener("visibilitychange", update);
+    setInterval(update, 250);
+    load();
+  </script>
+</html>
