@@ -1709,10 +1709,54 @@ SOFTWARE. */
       }
     }
 
+    const clockToleranceMs = 60_000;
+    let clockBase;
+    let requestId = 0;
+
+    function serverNow() {
+      return Math.floor(clockBase + performance.now());
+    }
+
+    async function syncClock() {
+      const id = ++requestId;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      get("#generate").disabled = true;
+      get("#error").textContent = "正在同步 GitHub 服务器时间…";
+      try {
+        const url = new URL(location.pathname, location.origin);
+        url.searchParams.set("clock", randomId());
+        const response = await fetch(url, {
+          method: "HEAD",
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (id !== requestId) return false;
+        const time = Date.parse(response.headers.get("Date"));
+        if (!response.ok || !Number.isFinite(time)) {
+          throw new Error("Invalid GitHub Pages server time");
+        }
+        // Anchor the countdown to the HTTP Date, not the device's wall clock.
+        clockBase = time - performance.now();
+        get("#error").textContent = "";
+        return true;
+      } catch (error) {
+        if (id === requestId) {
+          console.error("GitHub 校时失败", error);
+          get("#error").textContent =
+            "无法同步服务器时间，请在 GitHub Pages 上检查网络并刷新重试。";
+        }
+        return false;
+      } finally {
+        clearTimeout(timeout);
+        if (id === requestId) get("#generate").disabled = false;
+      }
+    }
+
     function update() {
       if (!current) return;
-      const elapsed = Date.now() - current.start;
-      if (elapsed < 0 || elapsed >= current.duration) {
+      const offset = serverNow() - current.start;
+      if (offset < -clockToleranceMs || offset >= current.duration) {
         current = null;
         canvas.width = 0;
         get("#pass").hidden = get("#countdown").hidden = true;
@@ -1722,6 +1766,7 @@ SOFTWARE. */
         get("#note").textContent = "链接已失效，请重新生成。";
         return;
       }
+      const elapsed = Math.max(0, offset);
       const seconds = Math.ceil((current.duration - elapsed) / 1000);
       get("#timer").textContent = `${Math.floor(seconds / 60)}:${String(
         seconds % 60,
@@ -1729,7 +1774,9 @@ SOFTWARE. */
       get("progress").value = 1 - elapsed / current.duration;
     }
 
-    function load() {
+    async function load({ resume = false, synced = false } = {}) {
+      ++requestId;
+      get("#generate").disabled = false;
       const admin = location.hash === "#setting";
       const mobile =
         navigator.userAgentData?.mobile ??
@@ -1745,9 +1792,8 @@ SOFTWARE. */
           true;
       get("#error").textContent =
         get("#note").textContent =
-        field.value =
-        get("#text").value =
-          "";
+        field.value = "";
+      if (!resume || !admin) get("#text").value = "";
       get("#copy").disabled = true;
       canvas.width = 0;
       saved = current = null;
@@ -1759,19 +1805,20 @@ SOFTWARE. */
           "无法读取浏览器存储，请允许网站存储后重试。";
         return;
       }
-      if (admin && saved) {
+      if (admin && saved && !resume) {
         get("#text").value = saved.text;
         get(`input[name="minutes"][value="${saved.minutes}"]`).checked = true;
       }
-      current = admin ? saved : parse(location.hash);
+      const link = admin ? saved : parse(location.hash);
       if (
-        !current ||
-        (saved && saved.owner === current.owner && saved.hash !== current.hash)
+        !link ||
+        (saved && saved.owner === link.owner && saved.hash !== link.hash)
       ) {
-        current = null;
         get("#expired").hidden = admin;
         return;
       }
+      if (!synced && !(await syncClock())) return;
+      current = link;
       update();
       if (!current) return;
       if (admin) {
@@ -1784,14 +1831,16 @@ SOFTWARE. */
       get("#countdown").hidden = false;
     }
 
-    get("form").onsubmit = (event) => {
+    get("form").onsubmit = async (event) => {
       event.preventDefault();
+      if (location.hash !== "#setting" || get("#generate").disabled) return;
       const bytes = new TextEncoder().encode(get("#text").value);
       if (!bytes.length || bytes.length > maxBytes) {
         get("#error").textContent =
           `请输入 1 至 ${maxBytes} 字节的内容，当前 ${bytes.length} 字节。`;
         return;
       }
+      if (!(await syncClock())) return;
       const data = btoa(String.fromCharCode(...bytes))
         .replaceAll("+", "-")
         .replaceAll("/", "_")
@@ -1799,7 +1848,7 @@ SOFTWARE. */
       let id = randomId();
       while (maskFor(id) === saved?.mask) id = randomId();
       const minutes = get('input[name="minutes"]:checked').value;
-      const hash = `#${Date.now()}.${minutes}.${
+      const hash = `#${serverNow()}.${minutes}.${
         saved?.owner ?? randomId()
       }.${id}.${data}`;
       try {
@@ -1809,7 +1858,7 @@ SOFTWARE. */
           "无法保存链接，请检查浏览器存储权限及空间。";
         return;
       }
-      load();
+      load({ synced: true });
       if (current) get("#note").textContent = "新链接已生成，可复制分享。";
     };
     get("#copy").onclick = async () => {
@@ -1839,12 +1888,21 @@ SOFTWARE. */
     window.addEventListener("storage", (event) => {
       if (event.key === key || event.key === null) load();
     });
-    window.addEventListener("pageshow", load);
+    window.addEventListener("pageshow", (event) => {
+      if (event.persisted) load();
+    });
     window.addEventListener("pagehide", () => {
+      ++requestId;
       get("#pass").hidden = true;
       canvas.width = 0;
     });
-    document.addEventListener("visibilitychange", update);
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        get("#pass").hidden = true;
+      } else {
+        load({ resume: true });
+      }
+    });
     setInterval(update, 250);
     load();
   </script>
